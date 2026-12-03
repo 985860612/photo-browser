@@ -15,6 +15,10 @@
 "100% 像素" = "100% Pixels";
 "CSV 的引号未闭合。" = "The CSV contains an unclosed quotation mark.";
 "HDR / EDR 预览" = "HDR / EDR preview";
+"HDR 自动增强" = "Auto HDR Enhancement";
+"HDR 高光上限" = "HDR Highlight Limit";
+"适用于魔杖自动增强，实际亮度取决于屏幕的可用 HDR 余量。" = "Applies to Auto HDR Enhancement. Actual brightness depends on the display’s available HDR headroom.";
+"保留普通照片的色彩，自动调整亮度并保护大面积高光（仅预览）" = "Adjust brightness in SDR photos while preserving their colors and protecting large highlight areas (preview only)";
 "RAW 优先" = "Prefer RAW";
 "⌘ / ⇧ 点击多选，再按 ⌘G 成组" = "Command-click or Shift-click to select photos, then press ⌘G to group them";
 "上一张（←）" = "Previous Photo (←)";
