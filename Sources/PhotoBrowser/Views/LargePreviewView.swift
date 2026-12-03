@@ -6,6 +6,7 @@ struct LargePreviewView: View {
     @EnvironmentObject private var store: BrowserStore
     @StateObject private var preview = PreviewPresentation()
     @StateObject private var focus = FocusPointPresentation()
+    @AppStorage("hdrAutoEnhance") private var autoEnhanceHDR = false
     private var photo: DisplayPhoto? { preview.photo }
     private var thumbnail: NSImage? { preview.thumbnail }
     private var loading: Bool { preview.loading }
@@ -23,7 +24,8 @@ struct LargePreviewView: View {
                     } else {
                     PhotoCanvas(photo: preview.fileID == store.focusedFile?.id ? photo : nil,
                                 identity: store.focusedFile?.id ?? "", hdr: store.hdrPreview, zoom: $zoom, fitScale: $fitScale,
-                                focusRegions: focus.regions(for: store.focusPointFile, enabled: store.showFocusPoints)) { preview.failure = $0 }
+                                focusRegions: focus.regions(for: store.focusPointFile, enabled: store.showFocusPoints),
+                                autoEnhanceHDR: autoEnhanceHDR) { preview.failure = $0 }
                         .opacity(photo != nil && preview.fileID == store.focusedFile?.id ? 1 : 0)
                     if photo == nil, let thumbnail, preview.fileID == store.focusedFile?.id {
                         Image(nsImage: thumbnail).resizable().scaledToFit()
@@ -60,6 +62,7 @@ struct LargePreviewView: View {
                 }
                 Toggle("HDR", isOn: $store.hdrPreview).toggleStyle(.switch)
                     .help(photo.map { L10n.text("原图 \($0.isHDR ? "HDR" : "SDR") · \($0.bitsPerComponent) 位") } ?? L10n.text("HDR / EDR 预览"))
+                HDRAutoEnhanceToggle(isOn: $autoEnhanceHDR).disabled(!store.hdrPreview || store.focusedFile == nil)
                 Toggle(L10n.text("RAW 优先"), isOn: $store.preferRawPreview).toggleStyle(.switch)
                     .help(L10n.text("开启时优先预览 RAW，关闭时优先预览 HIF/JPG；缺少对应格式时自动使用已有格式"))
                 Button(L10n.text("适应")) { zoom = 1 }
@@ -98,5 +101,20 @@ struct LargePreviewView: View {
                 if let assetID { store.updateMetadata(assetID, value: metadata) }
             }
         }
+    }
+}
+
+struct HDRAutoEnhanceToggle: View {
+    @Binding var isOn: Bool
+
+    var body: some View {
+        Toggle(isOn: $isOn) {
+            Label(L10n.text("HDR 自动增强"), systemImage: isOn ? "wand.and.stars.inverse" : "wand.and.stars")
+                .foregroundStyle(isOn ? Color.accentColor : Color.secondary)
+        }
+        .toggleStyle(.button)
+        .labelStyle(.iconOnly)
+        .fixedSize()
+        .help(L10n.text("保留普通照片的色彩，自动调整亮度并保护大面积高光（仅预览）"))
     }
 }

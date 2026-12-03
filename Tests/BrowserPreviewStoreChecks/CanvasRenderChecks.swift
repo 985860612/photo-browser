@@ -74,5 +74,109 @@ extension PreviewStoreChecks {
             }
         }
         try expect(true, "switching preview resolutions, zoom, HDR mode and view size fully rewrites reused pixels; empty selections clear the surface")
+        try await autoAdjustmentChecks(canvas: canvas, photo: browsing, space: space, texture: texture)
+        try adaptiveHighlightChecks(context: CIContext(mtlDevice: device, options: [.workingColorSpace: space]), space: space)
+    }
+
+    @MainActor private static func autoAdjustmentChecks(canvas: CanvasView, photo: DisplayPhoto, space: CGColorSpace,
+                                                       texture: MTLTexture) async throws {
+        func renderCenter() throws -> [Float] {
+            guard let command = canvas.makeFrameCommandBuffer() else { throw BrowserFailure.message("Canvas command unavailable") }
+            try canvas.encodeFrame(to: texture, command: command)
+            command.commit()
+            command.waitUntilCompleted()
+            if let error = command.error { throw error }
+            var pixel = [UInt16](repeating: 0, count: 4)
+            pixel.withUnsafeMutableBytes {
+                texture.getBytes($0.baseAddress!, bytesPerRow: 8,
+                                 from: MTLRegionMake2D(texture.width / 2, texture.height / 2, 1, 1), mipmapLevel: 0)
+            }
+            return pixel.map { Float(Float16(bitPattern: $0)) }
+        }
+
+        try expect(!photo.isHDR, "the automatic adjustment fixture decodes as SDR")
+        let scale = 512 / max(photo.size.width, photo.size.height)
+        let sample = photo.image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        let filters = sample.autoAdjustmentFilters(options: [.enhance: true, .redEye: false, .crop: false, .level: false])
+        let reference = filters.reduce(photo.image) { image, filter in
+            filter.setValue(image, forKey: kCIInputImageKey)
+            return filter.outputImage ?? image
+        }
+        var applePixel = [Float](repeating: 0, count: 4)
+        let context = CIContext(options: [.workingColorSpace: space])
+        applePixel.withUnsafeMutableBytes {
+            context.render(reference, toBitmap: $0.baseAddress!, rowBytes: 16,
+                           bounds: CGRect(x: photo.size.width / 2, y: photo.size.height / 2, width: 1, height: 1),
+                           format: .RGBAf, colorSpace: space)
+        }
+        canvas.configure(photo: photo, identity: "auto-adjustment", hdr: true, zoom: 1)
+        let original = try renderCenter()
+        func luminance(_ channels: [Float]) -> Float {
+            0.2290 * channels[0] + 0.6917 * channels[1] + 0.0793 * channels[2]
+        }
+        let appleGain = min(1.16, max(0.84, luminance(applePixel) / luminance(original)))
+        let expected = original.prefix(3).map { $0 * (1 + 0.30 * (appleGain - 1)) } + [original[3]]
+        func matchesAdjustment(_ pixel: [Float]) -> Bool {
+            zip(pixel, expected).allSatisfy { abs($0 - $1) < 0.004 }
+        }
+
+        canvas.configure(photo: photo, identity: "auto-adjustment", hdr: true, zoom: 1, autoEnhanceHDR: true)
+        try expect(!matchesAdjustment(original), "the automatic adjustment changes the fixture's brightness")
+        let deadline = ContinuousClock.now + .seconds(5)
+        while try !matchesAdjustment(renderCenter()) {
+            guard ContinuousClock.now < deadline else { throw BrowserFailure.message("The canvas did not render Apple's per-photo adjustment") }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        try expect(true, "on an SDR display, HDR auto enhancement uses Apple's brightness adjustment and preserves RGB ratios")
+
+        canvas.configure(photo: photo, identity: "auto-adjustment", hdr: false, zoom: 1, autoEnhanceHDR: true)
+        try expect(renderCenter() == original, "turning off HDR disables the automatic light and color adjustment")
+    }
+
+    private static func adaptiveHighlightChecks(context: CIContext, space: CGColorSpace) throws {
+        let bounds = CGRect(x: 0, y: 0, width: 8, height: 8)
+        let black = CIImage(color: .black).cropped(to: bounds)
+        let white = CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: 4, height: 8))
+        let halfWhite = white.composited(over: black)
+        try expect(abs(PhotoToneAdjustment.brightAreaFraction(of: halfWhite, context: context) - 0.5) < 0.01,
+                   "bright-area analysis measures the share of the SDR image above its highlight threshold")
+
+        let original = CIImage(color: CIColor(red: 0.98, green: 0.95, blue: 0.8, colorSpace: space)!).cropped(to: bounds)
+        func channels(_ source: CIImage, brightFraction: Float, headroom: CGFloat,
+                      highlightLimit: Double = HDRHighlightPreferences.defaultLimit) -> [Float] {
+            let adjustment = PhotoToneAdjustment(adjusted: source, brightAreaFraction: brightFraction)
+            let image = adjustment.apply(to: source, headroom: headroom, highlightLimit: highlightLimit)
+            var pixel = [Float](repeating: 0, count: 4)
+            pixel.withUnsafeMutableBytes {
+                context.render(image, toBitmap: $0.baseAddress!, rowBytes: 16,
+                               bounds: CGRect(x: 3, y: 3, width: 1, height: 1), format: .RGBAf, colorSpace: space)
+            }
+            return pixel
+        }
+        let originalChannels = channels(original, brightFraction: 0, headroom: 1)
+        let isolatedHighlight = channels(original, brightFraction: 0.02, headroom: 3)
+        let cappedHighlight = channels(original, brightFraction: 0.02, headroom: 1.75)
+        let broadHighlight = channels(original, brightFraction: 0.65, headroom: 3)
+        let limitedHighlight = channels(original, brightFraction: 0.02, headroom: 1.10)
+        try expect(isolatedHighlight == cappedHighlight && isolatedHighlight[0] > 1.6 && isolatedHighlight[0] <= 1.752,
+                   "small highlights can use the higher HDR ceiling on a capable display")
+        try expect(broadHighlight[0] > 1 && broadHighlight[0] <= 1.202,
+                   "a mostly bright scene receives a softer HDR lift")
+        try expect(limitedHighlight[0] <= 1.102 && limitedHighlight[0] < isolatedHighlight[0],
+                   "the highlight boost follows the display's headroom")
+        let lowerSetting = channels(original, brightFraction: 0.02, headroom: 3, highlightLimit: 1.10)
+        let higherSetting = channels(original, brightFraction: 0.02, headroom: 3, highlightLimit: 2.50)
+        let higherSettingLimited = channels(original, brightFraction: 0.02, headroom: 1.10, highlightLimit: 2.50)
+        try expect(lowerSetting == limitedHighlight && higherSettingLimited == limitedHighlight &&
+                   higherSetting[0] > isolatedHighlight[0] + 0.5 && higherSetting[0] <= 2.502,
+                   "the saved highlight limit changes the boost within the available display headroom")
+        let mutedHighlight = CIImage(color: CIColor(red: 0.72, green: 0.72, blue: 0.72, colorSpace: space)!).cropped(to: bounds)
+        let boosted = channels(mutedHighlight, brightFraction: 0.02, headroom: 1.20)
+        try expect(boosted[0] > 0.76 && boosted[0] < 0.80,
+                   "a darker scene starts lifting highlights even when the display has modest headroom")
+        let originalRatio = originalChannels[0] / originalChannels[2]
+        try expect(abs(isolatedHighlight[0] / isolatedHighlight[2] - originalRatio) < 0.004 &&
+                   abs(broadHighlight[0] / broadHighlight[2] - originalRatio) < 0.004,
+                   "HDR highlight expansion preserves the original RGB ratios")
     }
 }

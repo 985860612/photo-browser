@@ -4,6 +4,7 @@ import BrowserCore
 
 struct PreviewSettingsView: View {
     @EnvironmentObject private var store: BrowserStore
+    @AppStorage(HDRHighlightPreferences.key) private var savedHighlightLimit = HDRHighlightPreferences.defaultLimit
     @State private var selectedTab: SettingsTab = .browsing
     @State private var windowHeight: CGFloat = 540
     @State private var interfaceLanguage = InterfaceLanguage.saved
@@ -81,6 +82,16 @@ struct PreviewSettingsView: View {
         } header: { Label(L10n.text("照片预览"), systemImage: "viewfinder") }
         footer: { Text(L10n.text("显示相机记录的对焦区域；红色为已合焦，黄色为已选择，青色为记录位置。")) }
         Section {
+            HStack(spacing: 12) {
+                Slider(value: highlightLimit, in: HDRHighlightPreferences.range, step: 0.05) {
+                    Text(L10n.text("HDR 高光上限"))
+                }
+                Text(verbatim: highlightLimit.wrappedValue.formatted(.number.precision(.fractionLength(2))) + "×")
+                    .monospacedDigit().frame(minWidth: 48, alignment: .trailing)
+            }
+        } header: { Label(L10n.text("HDR / EDR 预览"), systemImage: "sun.max") }
+        footer: { Text(L10n.text("适用于魔杖自动增强，实际亮度取决于屏幕的可用 HDR 余量。")) }
+        Section {
             Picker(L10n.text("未识别时优先使用"), selection: $store.preferredCoordinateSystem) {
                 ForEach(PhotoCoordinateSystem.allCases, id: \.self) { system in
                     Text(system.label).tag(system)
@@ -109,6 +120,11 @@ struct PreviewSettingsView: View {
                 Text(L10n.text("解码默认 4 路，范围 1–8 路；调整后，正在解码的任务会继续完成。"))
             }.fixedSize(horizontal: false, vertical: true)
         }
+    }
+
+    private var highlightLimit: Binding<Double> {
+        Binding(get: { HDRHighlightPreferences.clamped(savedHighlightLimit) },
+                set: { savedHighlightLimit = HDRHighlightPreferences.clamped($0) })
     }
 }
 

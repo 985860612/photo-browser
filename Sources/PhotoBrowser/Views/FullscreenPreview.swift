@@ -6,6 +6,7 @@ struct FullscreenPreview: View {
     @EnvironmentObject private var store: BrowserStore
     @StateObject private var preview = PreviewPresentation()
     @StateObject private var focus = FocusPointPresentation()
+    @AppStorage("hdrAutoEnhance") private var autoEnhanceHDR = false
     private var photo: DisplayPhoto? { preview.photo }
     private var thumbnail: NSImage? { preview.thumbnail }
     private var failure: String? { preview.failure }
@@ -56,7 +57,8 @@ struct FullscreenPreview: View {
             } else {
             PhotoCanvas(photo: preview.fileID == store.focusedFile?.id ? photo : nil,
                         identity: store.focusedFile?.id ?? "", hdr: store.hdrPreview, zoom: $zoom, fitScale: $fitScale,
-                        focusRegions: focus.regions(for: store.focusPointFile, enabled: store.showFocusPoints)) { preview.failure = $0 }
+                        focusRegions: focus.regions(for: store.focusPointFile, enabled: store.showFocusPoints),
+                        autoEnhanceHDR: autoEnhanceHDR) { preview.failure = $0 }
                 .ignoresSafeArea().opacity(photo != nil && preview.fileID == store.focusedFile?.id ? 1 : 0)
             if photo == nil, let thumbnail, preview.fileID == store.focusedFile?.id {
                 Image(nsImage: thumbnail).resizable().scaledToFit().ignoresSafeArea()
@@ -98,7 +100,8 @@ struct FullscreenPreview: View {
             Text(store.focusedFile?.url.lastPathComponent ?? "").lineLimit(1)
             Spacer()
             if store.playbackFile == nil {
-            Toggle("HDR", isOn: $store.hdrPreview).toggleStyle(.switch).help(L10n.text("启用原图 HDR / EDR 显示；普通照片保持 SDR"))
+            Toggle("HDR", isOn: $store.hdrPreview).toggleStyle(.switch).help(L10n.text("HDR / EDR 预览"))
+            HDRAutoEnhanceToggle(isOn: $autoEnhanceHDR).disabled(!store.hdrPreview || store.focusedFile == nil)
             Toggle(L10n.text("RAW 优先"), isOn: $store.preferRawPreview).toggleStyle(.switch)
                 .help(L10n.text("开启时优先预览 RAW，关闭时优先预览 HIF/JPG"))
             if let asset = store.focusedAsset {

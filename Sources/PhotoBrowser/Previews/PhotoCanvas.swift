@@ -4,13 +4,26 @@ import MetalKit
 import CoreImage
 import BrowserCore
 
+enum HDRHighlightPreferences {
+    static let key = "hdrHighlightLimit"
+    static let defaultLimit = 1.75
+    static let range: ClosedRange<Double> = 1...3
+
+    static func clamped(_ limit: Double) -> Double {
+        guard limit.isFinite else { return defaultLimit }
+        return min(range.upperBound, max(range.lowerBound, limit))
+    }
+}
+
 struct PhotoCanvas: NSViewRepresentable {
+    @AppStorage(HDRHighlightPreferences.key) private var hdrHighlightLimit = HDRHighlightPreferences.defaultLimit
     let photo: DisplayPhoto?
     let identity: String
     let hdr: Bool
     @Binding var zoom: Double
     @Binding var fitScale: Double
     var focusRegions: [FocusRegion] = []
+    var autoEnhanceHDR = false
     var report: (String) -> Void
 
     func makeNSView(context: Context) -> CanvasView {
@@ -23,7 +36,8 @@ struct PhotoCanvas: NSViewRepresentable {
         view.onZoom = { zoom = $0 }
         view.onFitScale = { fitScale = $0 }
         view.onFailure = report
-        view.configure(photo: photo, identity: identity, hdr: hdr, zoom: zoom, focusRegions: focusRegions)
+        view.configure(photo: photo, identity: identity, hdr: hdr, zoom: zoom, focusRegions: focusRegions,
+                       autoEnhanceHDR: autoEnhanceHDR, hdrHighlightLimit: hdrHighlightLimit)
     }
 }
 
@@ -34,6 +48,10 @@ struct PhotoCanvas: NSViewRepresentable {
     private var photo: DisplayPhoto?
     private var identity = ""
     private var hdr = true
+    private var autoEnhanceHDR = false
+    private var hdrHighlightLimit = HDRHighlightPreferences.defaultLimit
+    private var toneAdjustment: PhotoToneAdjustment?
+    private var autoAdjustmentTask: Task<Void, Never>?
     private var zoom: Double = 1
     private var pan = CGPoint.zero
     private var focusRegions: [FocusRegion] = []
@@ -61,7 +79,10 @@ struct PhotoCanvas: NSViewRepresentable {
         }
     }
     required init(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-    deinit { if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) } }
+    deinit {
+        autoAdjustmentTask?.cancel()
+        if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
+    }
     override var acceptsFirstResponder: Bool { true }
     override var isFlipped: Bool { false }
     override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); needsDisplay = true }
@@ -69,18 +90,46 @@ struct PhotoCanvas: NSViewRepresentable {
         super.viewDidChangeBackingProperties(); reportFit(); needsDisplay = true
     }
 
-    func configure(photo: DisplayPhoto?, identity: String, hdr: Bool, zoom: Double, focusRegions: [FocusRegion] = []) {
-        guard self.photo?.image !== photo?.image || self.identity != identity || self.hdr != hdr || self.zoom != zoom || self.focusRegions != focusRegions else { return }
+    func configure(photo: DisplayPhoto?, identity: String, hdr: Bool, zoom: Double, focusRegions: [FocusRegion] = [],
+                   autoEnhanceHDR: Bool = false, hdrHighlightLimit: Double = HDRHighlightPreferences.defaultLimit) {
+        let photoChanged = self.photo?.image !== photo?.image
+        let highlightLimit = HDRHighlightPreferences.clamped(hdrHighlightLimit)
+        guard photoChanged || self.identity != identity || self.hdr != hdr || self.zoom != zoom ||
+              self.focusRegions != focusRegions || self.autoEnhanceHDR != autoEnhanceHDR ||
+              self.hdrHighlightLimit != highlightLimit else { return }
+        if photoChanged {
+            autoAdjustmentTask?.cancel()
+            autoAdjustmentTask = nil
+            toneAdjustment = nil
+        }
         if self.identity != identity { pan = .zero; self.identity = identity }
         self.photo = photo; self.hdr = hdr; self.zoom = zoom
         self.focusRegions = focusRegions
+        self.autoEnhanceHDR = autoEnhanceHDR
+        self.hdrHighlightLimit = highlightLimit
         frameRevision &+= 1; retriedFrame = false
         reportFit()
         if zoom == 1 { pan = .zero }
-        (layer as? CAMetalLayer)?.wantsExtendedDynamicRangeContent = hdr && photo?.isHDR == true
+        (layer as? CAMetalLayer)?.wantsExtendedDynamicRangeContent = hdr && photo != nil && (photo?.isHDR == true || autoEnhanceHDR)
+        prepareAutoAdjustment()
         if ciContext == nil, photo != nil { DispatchQueue.main.async { [weak self] in self?.onFailure?(L10n.text("当前 Mac 无法建立 Metal 预览，请检查图形设备。")) } }
         needsDisplay = true
     }
+
+    private func prepareAutoAdjustment() {
+        guard hdr, autoEnhanceHDR, let photo, !photo.isHDR, toneAdjustment == nil, autoAdjustmentTask == nil else { return }
+        let image = photo.image
+        autoAdjustmentTask = Task { [weak self] in
+            let adjustment = await AutoPhotoAdjustment.shared.analyze(image)
+            guard !Task.isCancelled, let self else { return }
+            self.autoAdjustmentTask = nil
+            self.toneAdjustment = adjustment
+            self.frameRevision &+= 1
+            self.retriedFrame = false
+            self.needsDisplay = true
+        }
+    }
+
     private var fit: Double {
         guard let photo, photo.size.width > 0, photo.size.height > 0 else { return 1 }
         return max(0.0001, min(bounds.width / photo.size.width, bounds.height / photo.size.height))
@@ -134,9 +183,11 @@ struct PhotoCanvas: NSViewRepresentable {
         var frame = background
         if let photo {
             var image = photo.image
+            let headroom = hdr ? max(1, window?.screen?.maximumExtendedDynamicRangeColorComponentValue ?? 1) : 1
             if #available(macOS 15, *), photo.isHDR {
-                let target = hdr ? max(1, window?.screen?.maximumExtendedDynamicRangeColorComponentValue ?? 1) : 1
-                if let mapped = CIFilter(name: "CIToneMapHeadroom", parameters: [kCIInputImageKey: image, "inputSourceHeadroom": photo.headroom, "inputTargetHeadroom": Float(target)])?.outputImage { image = mapped }
+                if let mapped = CIFilter(name: "CIToneMapHeadroom", parameters: [kCIInputImageKey: image, "inputSourceHeadroom": photo.headroom, "inputTargetHeadroom": Float(headroom)])?.outputImage { image = mapped }
+            } else if hdr, autoEnhanceHDR, !photo.isHDR, let toneAdjustment {
+                image = toneAdjustment.apply(to: image, headroom: headroom, highlightLimit: hdrHighlightLimit)
             }
             let scale = min(viewport.width / photo.size.width, viewport.height / photo.size.height) * zoom
             let x = (viewport.width - photo.size.width * scale) / 2 + pan.x * viewport.width / bounds.width
@@ -170,6 +221,7 @@ struct PhotoCanvas: NSViewRepresentable {
         destination.alphaMode = .none
         _ = try ciContext.startTask(toRender: frame, from: viewport, to: destination, at: .zero)
     }
+
     private func border(_ rect: CGRect, width: CGFloat, color: CIColor, over image: CIImage) -> CIImage {
         let outer = rect.insetBy(dx: -width / 2, dy: -width / 2)
         let thickness = min(width, min(outer.width, outer.height) / 2)
@@ -215,4 +267,79 @@ struct PhotoCanvas: NSViewRepresentable {
     }
     override func mouseUp(with event: NSEvent) { if dragPoint != nil { NSCursor.pop() }; dragPoint = nil }
     override func resetCursorRects() { addCursorRect(bounds, cursor: .openHand) }
+}
+
+struct PhotoToneAdjustment {
+    static let colorSpace = CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3)!
+    private static let luminanceWeights = CIVector(x: 0.2290, y: 0.6917, z: 0.0793)
+    private static let preserveColor = CIColorKernel(source: """
+        kernel vec4 adjustLuminance(__sample source, __sample adjusted, vec3 weights,
+                                   float highlightStart, float highlightBoost, float peak) {
+            vec3 rgb = unpremultiply(source).rgb;
+            float originalY = max(dot(rgb, weights), 0.0001);
+            float adjustedY = dot(unpremultiply(adjusted).rgb, weights);
+            float baseGain = 1.0 + 0.30 * (clamp(adjustedY / originalY, 0.84, 1.16) - 1.0);
+            float highlightGain = 1.0 + highlightBoost * smoothstep(highlightStart, 1.0, originalY * baseGain);
+            float maxChannel = max(max(rgb.r, max(rgb.g, rgb.b)), 0.0001);
+            float gain = min(baseGain * highlightGain, peak / maxChannel);
+            return vec4(source.rgb * gain, source.a);
+        }
+        """)
+
+    let adjusted: CIImage
+    let brightAreaFraction: Float
+
+    func apply(to image: CIImage, headroom: CGFloat, highlightLimit: Double = HDRHighlightPreferences.defaultLimit) -> CIImage {
+        let coverage = min(1, max(0, (brightAreaFraction - 0.04) / 0.21))
+        let brightWeight = coverage * coverage * (3 - 2 * coverage)
+        let peak = Float(min(max(1, headroom), HDRHighlightPreferences.clamped(highlightLimit)))
+        let availableBoost = peak - 1
+        let protectedBoost = min(0.35 * availableBoost, 0.20)
+        let highlightStart: Float = 0.50 + 0.31 * brightWeight
+        let highlightBoost = availableBoost + (protectedBoost - availableBoost) * brightWeight
+        return Self.preserveColor?.apply(extent: image.extent, arguments: [
+            image, adjusted, Self.luminanceWeights, highlightStart, highlightBoost, peak
+        ]) ?? image
+    }
+
+    static func brightAreaFraction(of image: CIImage, context: CIContext) -> Float {
+        let scale = min(1, 128 / max(image.extent.width, image.extent.height))
+        let sample = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        let bounds = sample.extent.integral
+        let rowBytes = Int(bounds.width) * 4
+        var pixels = [UInt8](repeating: 0, count: rowBytes * Int(bounds.height))
+        pixels.withUnsafeMutableBytes {
+            context.render(sample, toBitmap: $0.baseAddress!, rowBytes: rowBytes, bounds: bounds,
+                           format: .RGBA8, colorSpace: colorSpace)
+        }
+        let weights = luminanceWeights
+        var totalAlpha = 0
+        var brightAlpha = 0
+        for index in stride(from: 0, to: pixels.count, by: 4) {
+            let alpha = Int(pixels[index + 3])
+            totalAlpha += alpha
+            let y = weights.x * CGFloat(pixels[index]) + weights.y * CGFloat(pixels[index + 1]) + weights.z * CGFloat(pixels[index + 2])
+            if y >= 0.75 * CGFloat(alpha) { brightAlpha += alpha }
+        }
+        return totalAlpha > 0 ? Float(brightAlpha) / Float(totalAlpha) : 0
+    }
+}
+
+private actor AutoPhotoAdjustment {
+    static let shared = AutoPhotoAdjustment()
+    private let context = CIContext(options: [.workingColorSpace: PhotoToneAdjustment.colorSpace])
+
+    func analyze(_ image: CIImage) -> PhotoToneAdjustment? {
+        guard !Task.isCancelled else { return nil }
+        let scale = min(1, 512 / max(image.extent.width, image.extent.height))
+        let sample = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        // The decoded image is already oriented. Keep its geometry for zoom and focus overlays.
+        let filters = sample.autoAdjustmentFilters(options: [.enhance: true, .redEye: false, .crop: false, .level: false])
+        guard !Task.isCancelled else { return nil }
+        let adjusted = filters.reduce(image) { current, filter in
+            filter.setValue(current, forKey: kCIInputImageKey)
+            return filter.outputImage ?? current
+        }
+        return PhotoToneAdjustment(adjusted: adjusted, brightAreaFraction: PhotoToneAdjustment.brightAreaFraction(of: image, context: context))
+    }
 }
