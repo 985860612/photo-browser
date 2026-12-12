@@ -86,6 +86,7 @@ Burst frames join a candidate when sequence numbers increase, focal length match
 | ⌘L | Type or paste a folder path |
 | ⌘[ / ⌘] | Back / forward |
 | ⌘↑ | Parent folder |
+| A–Z / 0–9 | Jump by folder or photo name, using the pinyin initial for Chinese names. Press again to cycle through matches. |
 | ← / → | Previous / next photo or folder card |
 | ⇧← / ⇧→ | Extend or shrink photo selection |
 | ⌫ (Backspace) / Delete | Move selected photos and all paired formats/XMP to `_del` |

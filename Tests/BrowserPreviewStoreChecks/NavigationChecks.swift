@@ -12,6 +12,44 @@ extension PreviewStoreChecks {
             ])
         }
         store.assets = photos; store.subdirectories = folders
+        let window = NSWindow(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        func press(_ letter: String, code: UInt16 = 11, modifiers: NSEvent.ModifierFlags = []) -> Bool {
+            let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0,
+                                         windowNumber: window.windowNumber, context: nil, characters: letter,
+                                         charactersIgnoringModifiers: letter, isARepeat: false, keyCode: code)!
+            return store.handleKeyDown(event, in: window) == nil
+        }
+        let year = root.appendingPathComponent("2026照片")
+        store.subdirectories = [year]
+        store.assets = [PhotoAsset(id: "two", name: "2月", files: photos[0].files)]
+        try expect(press("2", code: 19) && store.selectedFolderID == year.path &&
+                   store.navigationScrollTarget == store.selectedItemID, "number row finds a digit-prefixed folder")
+        try expect(press("2", code: 84, modifiers: .numericPad) && store.selection == ["two"] &&
+                   store.navigationScrollTarget == "two", "numeric keypad continues to a digit-prefixed photo")
+        try expect(press("2", code: 19) && store.selectedFolderID == year.path, "digit wraps to first match")
+        try expect(!press("2", code: 19, modifiers: .command), "command digit passes through")
+        let beijing = root.appendingPathComponent("北京")
+        store.subdirectories = [beijing]
+        store.assets = [PhotoAsset(id: "sea", name: "北海", files: photos[0].files)] + photos
+        try expect(press("B", modifiers: .shift) && store.selectedFolderID == beijing.path &&
+                   store.navigationScrollTarget == store.selectedItemID, "uppercase letter finds a Chinese folder")
+        try expect(press("b") && store.selection == ["sea"] && store.navigationScrollTarget == "sea",
+                   "same initial continues to a Chinese photo")
+        try expect(press("b") && store.selectedFolderID == beijing.path, "initial wraps to first match")
+        try expect(press("p") && store.focusedID == photos[0].id, "Latin photo initial")
+        try expect(press("z") && store.selection == [photos[0].id], "missing initial keeps selection")
+        try expect(!press("b", modifiers: .command), "modified shortcuts pass through")
+        let editor = NSTextView(frame: .zero)
+        window.contentView = editor
+        window.makeFirstResponder(editor)
+        try expect(!press("b") && store.selectedFolderID == nil, "typing in an editor bypasses navigation")
+        window.makeFirstResponder(nil)
+        store.isFullscreenPreview = true
+        try expect(press("b") && store.selection == ["sea"], "fullscreen skips folders")
+        store.isFullscreenPreview = false
+        store.assets = photos; store.subdirectories = folders
         store.select(photos[0], modifiers: [])
         store.step(-1)
         try expect(store.selectedFolderID == folders[1].path && store.selection.isEmpty,
