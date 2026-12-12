@@ -27,8 +27,8 @@ description: 为照片浏览器构建并签名 macOS 通用更新包，提交推
 
    前者包含通用构建、本地化、更新配置和签名检查；后者用隔离应用验收安装、重启及篡改拒绝。若开发时配置了 `PHOTO_BROWSER_BUILD_PATH`，后续命令保持一致。Camera Raw SDK 的显式缓存路径通过 `PHOTO_CAMERA_RAW_SDK` 传入；缓存或权限失败就报告，不能静默换配置。
 2. 按项目提交规则完成暂存、提交、任务分支备份、worktree 合并及同名主分支推送。已有 `ship`、`worktree` 技能时复用各自流程；否则按项目规则完成这些步骤。主仓脏、pull 无法 fast-forward、冲突或检查失败时先处理原因；不 force、不跳过 hook、不覆盖已有版本目录或标签。
-3. 确认发布源码与产物一致，再创建与配置一致的标签并推送。用 `gh release create --verify-tag --draft` 上传**同一批** ZIP、SHA-256 文件和已签名 `appcast.xml`。命令模板见发布文档；不要修改签名后的 XML。
-4. 找到**本次提交 SHA** 对应的 CI，等其通过。核对草稿版本、三个附件、大小、签名和发布说明；在已有发布授权内执行 `gh release edit vVERSION --draft=false --latest`。预发布版本不设 latest。
+3. 记录最终待发布提交的 **SHA**，等待该 SHA 对应的全部必需 CI 完成且成功；缺失、排队、运行中、取消或失败均不算通过。**CI 通过前不创建或推送版本标签，也不创建 Release 草稿。**失败时先修复并提交，重新等待新 SHA 的 CI；尚未打标签时可保留原计划版本号，不因一次 CI 失败占用新版本号。源码或版本变化后，重新核对产物，重建并重签受影响的产物。
+4. CI 通过后，确认该 SHA、版本／Build 与已验证产物一致，再为**同一 SHA**创建并推送版本标签。用 `gh release create --verify-tag --draft` 上传**同一批** ZIP、SHA-256 文件和已签名 `appcast.xml`。命令模板见发布文档；不要修改签名后的 XML。正式发布前复核标签仍指向通过 CI 的 SHA，并核对草稿版本、三个附件、大小、签名和发布说明；提交变化则返回上一步，不能沿用旧 SHA 的 CI 结果。在已有发布授权内执行 `gh release edit vVERSION --draft=false --latest`，预发布版本不设 latest。
 5. 验证公开产物和 latest 更新源：
 
    ```bash
