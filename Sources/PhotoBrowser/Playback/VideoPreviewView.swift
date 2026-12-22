@@ -9,7 +9,7 @@ struct VideoPreviewView: View {
     var body: some View {
         ZStack {
             Color.black
-            NativeVideoPlayer(player: playback.player, showsControls: !file.isLivePhoto,
+            NativeVideoPlayer(player: playback.player, showsControls: !file.isLivePhoto, isPlaying: playback.isPlaying,
                               toggleFullscreen: { store.toggleFullscreenPreview() })
             if playback.fileID == file.id {
                 if let failure = playback.failure {
@@ -37,6 +37,78 @@ struct VideoPreviewView: View {
 private final class PreviewPlayerView: AVPlayerView {
     var toggleFullscreen: (() -> Void)?
 
+    private var hideTask: Task<Void, Never>?
+    private var mouseMonitor: Any?
+    private weak var enabledMouseWindow: NSWindow?
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        updateMouseDelivery()
+    }
+
+    private func updateMouseDelivery() {
+        if enabledMouseWindow !== window || mouseMonitor == nil {
+            enabledMouseWindow?.acceptsMouseMovedEvents = false
+            enabledMouseWindow = nil
+        }
+        if mouseMonitor != nil, let window, !window.acceptsMouseMovedEvents {
+            window.acceptsMouseMovedEvents = true
+            enabledMouseWindow = window
+        }
+    }
+
+    func configureControls(enabled: Bool, playing: Bool) {
+        guard enabled && playing else {
+            if let mouseMonitor { NSEvent.removeMonitor(mouseMonitor) }
+            mouseMonitor = nil
+            updateMouseDelivery()
+            hideTask?.cancel()
+            hideTask = nil
+            let style: AVPlayerViewControlsStyle = enabled ? .floating : .none
+            if controlsStyle != style { controlsStyle = style }
+            return
+        }
+        guard mouseMonitor == nil else { return }
+        // AVKit's subviews can receive mouse movement before the player view does.
+        mouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged, .leftMouseUp]) { [weak self] event in
+            if let self, let window = self.window, event.window === window,
+               self.visibleRect.contains(self.convert(event.locationInWindow, from: nil)) {
+                self.revealControls()
+            }
+            return event
+        }
+        updateMouseDelivery()
+        revealControls()
+    }
+
+    // The floating panel can be moved. Hit-test its actual position instead of reserving a fixed strip.
+    private var pointerOverControls: Bool {
+        guard let window, let superview else { return false }
+        let point = superview.convert(window.mouseLocationOutsideOfEventStream, from: nil)
+        var hit = hitTest(point)
+        while let view = hit, view !== self {
+            if view is NSControl || (view.bounds.height < bounds.height && view.bounds.width <= bounds.width) {
+                return true
+            }
+            hit = view.superview
+        }
+        return false
+    }
+
+    private func revealControls() {
+        if controlsStyle != .floating { controlsStyle = .floating }
+        hideTask?.cancel()
+        hideTask = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .seconds(1)) } catch { return }
+            guard let self, self.mouseMonitor != nil else { return }
+            if NSEvent.pressedMouseButtons != 0 || self.pointerOverControls {
+                self.revealControls()
+            } else {
+                self.controlsStyle = .none
+            }
+        }
+    }
+
     // Let the native controls handle their own clicks and drag gestures.
     override func mouseDown(with event: NSEvent) {
         if event.clickCount == 2, let toggleFullscreen {
@@ -50,6 +122,7 @@ private final class PreviewPlayerView: AVPlayerView {
 private struct NativeVideoPlayer: NSViewRepresentable {
     let player: AVPlayer
     let showsControls: Bool
+    let isPlaying: Bool
     let toggleFullscreen: () -> Void
     func makeNSView(context: Context) -> PreviewPlayerView {
         let view = PreviewPlayerView()
@@ -60,11 +133,11 @@ private struct NativeVideoPlayer: NSViewRepresentable {
     }
     func updateNSView(_ view: PreviewPlayerView, context: Context) {
         view.toggleFullscreen = showsControls ? toggleFullscreen : nil
-        let style: AVPlayerViewControlsStyle = showsControls ? .floating : .none
-        if view.controlsStyle != style { view.controlsStyle = style }
+        view.configureControls(enabled: showsControls, playing: isPlaying)
         if view.player !== player { view.player = player }
     }
     static func dismantleNSView(_ view: PreviewPlayerView, coordinator: ()) {
+        view.configureControls(enabled: false, playing: false)
         view.toggleFullscreen = nil
         view.player = nil
     }
