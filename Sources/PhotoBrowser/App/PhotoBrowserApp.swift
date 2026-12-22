@@ -11,7 +11,7 @@ import AppKit
     var body: some Scene {
         WindowGroup(Text(L10n.text("照片浏览器"))) {
             BrowsingWorkspaceView().environmentObject(store).environmentObject(ai)
-                .frame(minWidth: 1080, minHeight: 700)
+                .frame(minWidth: 1080, minHeight: 560)
                 .preferredColorScheme(.dark)
                 .task {
                     store.start(); delegate.store = store; delegate.ai = ai

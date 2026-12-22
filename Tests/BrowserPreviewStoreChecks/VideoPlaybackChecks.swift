@@ -47,6 +47,11 @@ extension PreviewStoreChecks {
         let selectedItem = store.video.player.currentItem
         store.preferredFileID = store.focusedFile!.id
         try expect(store.video.player.currentItem === selectedItem, "selecting the current video format does not clear its player")
+        store.toggleFullscreenPreview()
+        try expect(store.isFullscreenPreview && store.video.player.currentItem === selectedItem,
+                   "fullscreen hides the browser without replacing the current video")
+        store.toggleFullscreenPreview()
+        try expect(!store.isFullscreenPreview, "a second fullscreen action restores the browser")
         store.toggleFullscreenPreview(); store.closeFullscreenPreview()
         try expect(store.video.player.currentItem === selectedItem, "entering and exiting fullscreen preserves the player item")
         store.selectFolder(root)
