@@ -64,7 +64,7 @@ private final class PreviewPlayerView: AVPlayerView {
             updateMouseDelivery()
             hideTask?.cancel()
             hideTask = nil
-            let style: AVPlayerViewControlsStyle = enabled ? .floating : .none
+            let style: AVPlayerViewControlsStyle = enabled ? .inline : .none
             if controlsStyle != style { controlsStyle = style }
             return
         }
@@ -81,13 +81,13 @@ private final class PreviewPlayerView: AVPlayerView {
         revealControls()
     }
 
-    // The floating panel can be moved. Hit-test its actual position instead of reserving a fixed strip.
+    // Only interactive controls should keep the bar visible. Video and backdrop views can also be smaller than the player.
     private var pointerOverControls: Bool {
         guard let window, let superview else { return false }
         let point = superview.convert(window.mouseLocationOutsideOfEventStream, from: nil)
         var hit = hitTest(point)
         while let view = hit, view !== self {
-            if view is NSControl || (view.bounds.height < bounds.height && view.bounds.width <= bounds.width) {
+            if view is NSControl {
                 return true
             }
             hit = view.superview
@@ -96,7 +96,7 @@ private final class PreviewPlayerView: AVPlayerView {
     }
 
     private func revealControls() {
-        if controlsStyle != .floating { controlsStyle = .floating }
+        if controlsStyle != .inline { controlsStyle = .inline }
         hideTask?.cancel()
         hideTask = Task { @MainActor [weak self] in
             do { try await Task.sleep(for: .seconds(1)) } catch { return }
@@ -126,7 +126,7 @@ private struct NativeVideoPlayer: NSViewRepresentable {
     let toggleFullscreen: () -> Void
     func makeNSView(context: Context) -> PreviewPlayerView {
         let view = PreviewPlayerView()
-        view.controlsStyle = showsControls ? .floating : .none; view.videoGravity = .resizeAspect; view.player = player
+        view.controlsStyle = showsControls ? .inline : .none; view.videoGravity = .resizeAspect; view.player = player
         view.showsFullScreenToggleButton = false
         view.showsSharingServiceButton = false
         return view
